@@ -776,11 +776,117 @@ fn test_enabled() {
     match parse_response(b"* ENABLED QRESYNC X-GOOD-IDEA\r\n") {
         Ok((_, capabilities)) => assert_eq!(
             capabilities,
-            Response::Capabilities(vec![
+            Response::Enabled(vec![
                 Capability::Atom(Cow::Borrowed("QRESYNC")),
                 Capability::Atom(Cow::Borrowed("X-GOOD-IDEA")),
             ])
         ),
+        rsp => panic!("Unexpected response: {rsp:?}"),
+    }
+}
+
+#[test]
+fn test_enabled_uidonly() {
+    assert_eq!(
+        parse_response(b"* ENABLED UIDONLY\r\n"),
+        Ok((
+            &b""[..],
+            Response::Enabled(vec![Capability::Atom(Cow::Borrowed("UIDONLY"))])
+        ))
+    );
+}
+
+#[test]
+fn test_uidfetch_metadata_without_redundant_uid() {
+    match parse_response(
+        b"* 25996 UIDFETCH (FLAGS (\\Seen) RFC822.SIZE 321 INTERNALDATE \"01-Jan-2026 00:00:00 +0000\")\r\n",
+    ) {
+        Ok((_, Response::UidFetch(25996, attrs))) => {
+            assert!(matches!(attrs[0], AttributeValue::Flags(_)));
+            assert!(matches!(attrs[1], AttributeValue::Rfc822Size(321)));
+            assert!(matches!(attrs[2], AttributeValue::InternalDate(_)));
+            assert!(!attrs
+                .iter()
+                .any(|attr| matches!(attr, AttributeValue::Uid(_))));
+        }
+        rsp => panic!("Unexpected response: {rsp:?}"),
+    }
+}
+
+#[test]
+fn test_uidfetch_with_redundant_uid() {
+    match parse_response(b"* 25900 UIDFETCH (FLAGS () UID 25900)\r\n") {
+        Ok((_, Response::UidFetch(25900, attrs))) => {
+            assert!(matches!(attrs[0], AttributeValue::Flags(_)));
+            assert!(matches!(attrs[1], AttributeValue::Uid(25900)));
+        }
+        rsp => panic!("Unexpected response: {rsp:?}"),
+    }
+}
+
+#[test]
+fn test_uidfetch_body_literal() {
+    match parse_response(b"* 42 UIDFETCH (UID 42 BODY[] {5}\r\nhello)\r\n") {
+        Ok((_, Response::UidFetch(42, attrs))) => {
+            assert!(matches!(attrs[0], AttributeValue::Uid(42)));
+            assert!(matches!(
+                &attrs[1],
+                AttributeValue::BodySection {
+                    data: Some(body),
+                    ..
+                } if body.as_ref() == b"hello"
+            ));
+        }
+        rsp => panic!("Unexpected response: {rsp:?}"),
+    }
+}
+
+#[test]
+fn test_malformed_uidfetch() {
+    assert!(parse_response(b"* UIDFETCH (FLAGS ())\r\n").is_err());
+    assert!(parse_response(b"* 42 UIDFETCH FLAGS ()\r\n").is_err());
+}
+
+#[test]
+fn test_uidonly_and_message_limit_response_codes() {
+    match parse_response(b"A1 BAD [UIDREQUIRED] use UIDs\r\n") {
+        Ok((
+            _,
+            Response::Done {
+                code: Some(ResponseCode::UidRequired),
+                ..
+            },
+        )) => {}
+        rsp => panic!("Unexpected response: {rsp:?}"),
+    }
+
+    match parse_response(b"A2 OK [MESSAGELIMIT 1000 23221] partial\r\n") {
+        Ok((
+            _,
+            Response::Done {
+                code:
+                    Some(ResponseCode::MessageLimit {
+                        limit: 1000,
+                        last_uid: Some(23221),
+                    }),
+                ..
+            },
+        )) => {}
+        rsp => panic!("Unexpected response: {rsp:?}"),
+    }
+
+    match parse_response(b"A3 NO [MESSAGELIMIT 1000] too many\r\n") {
+        Ok((
+            _,
+            Response::Done {
+                code:
+                    Some(ResponseCode::MessageLimit {
+                        limit: 1000,
+                        last_uid: None,
+                    }),
+                ..
+            },
+        )) => {}
         rsp => panic!("Unexpected response: {rsp:?}"),
     }
 }
